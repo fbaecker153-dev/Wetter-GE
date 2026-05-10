@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Wetter Gelsenkirchen</title>
+
+<!-- PWA: Manifest & Theme -->
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#4a90e2">
+
+<!-- PWA: Apple-spezifisch (iPad/iPhone Safari) -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Wetter GE">
+<link rel="apple-touch-icon" href="icon-180.png">
+
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #f0f4f8;
+    padding: 20px;
+    padding-top: max(20px, env(safe-area-inset-top));
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+    color: #1a1a1a;
+    line-height: 1.4;
+  }
+  .container {
+    background: #fff;
+    border-radius: 16px;
+    padding: 28px;
+    max-width: 480px;
+    margin: 20px auto;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+  }
+  h1 { font-size: 1.4rem; margin-bottom: 4px; }
+  .date { color: #666; font-size: 0.9rem; margin-bottom: 20px; }
+  .forecast-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .slot {
+    background: #f5f7fa;
+    border-radius: 12px;
+    padding: 18px;
+    text-align: center;
+    border: 1px solid #e1e6ed;
+  }
+  .slot-time { font-size: 0.85rem; color: #666; margin-bottom: 6px; font-weight: 500; }
+  .slot-icon { font-size: 1.7rem; margin-bottom: 4px; line-height: 1; }
+  .slot-temp { font-size: 1.8rem; font-weight: 600; }
+  .status { text-align: center; padding: 30px 20px; color: #666; }
+  .error {
+    background: #ffe5e5;
+    color: #c00;
+    padding: 14px;
+    border-radius: 8px;
+    text-align: center;
+    font-size: 0.9rem;
+  }
+  .stale-notice {
+    background: #fff5e0;
+    border: 1px solid #f0d090;
+    color: #8a5a00;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    margin-bottom: 14px;
+    text-align: center;
+  }
+  .recommendation {
+    margin-top: 18px;
+    background: #eef5ff;
+    border: 1px solid #cfe0f5;
+    border-radius: 12px;
+    padding: 16px 18px;
+  }
+  .recommendation h2 {
+    font-size: 0.95rem;
+    margin-bottom: 8px;
+    color: #2a4a7a;
+  }
+  .recommendation .summary {
+    font-size: 0.95rem;
+    margin-bottom: 8px;
+  }
+  .recommendation ul {
+    list-style: none;
+    padding: 0;
+    font-size: 0.9rem;
+  }
+  .recommendation li {
+    padding: 3px 0;
+    color: #333;
+  }
+  .recommendation li::before {
+    content: "• ";
+    color: #4a90e2;
+    font-weight: bold;
+  }
+  .footer { margin-top: 16px; font-size: 0.75rem; color: #999; text-align: center; }
+  button.refresh {
+    margin-top: 14px;
+    background: #4a90e2;
+    color: #fff;
+    border: none;
+    padding: 10px 20px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.9rem;
+    width: 100%;
+  }
+  button.refresh:hover { background: #3a7bc8; }
+  button.refresh:disabled { background: #aac8e8; cursor: not-allowed; }
+</style>
+</head>
+<body>
+  <div class="container">
+    <h1>Wetter Gelsenkirchen</h1>
+    <div class="date" id="date"></div>
+    <div id="content">
+      <div class="status">Lade Wetterdaten…</div>
+    </div>
+    <button class="refresh" id="refreshBtn">Aktualisieren</button>
+    <div class="footer">Datenquelle: open-meteo.com</div>
+  </div>
+
+<script>
+  var LAT = 51.5177;
+  var LON = 7.0857;
+  var TIMES = ['08:00', '12:00', '18:00', '22:00'];
+  var TIMEOUT_MS = 10000;
+  var CACHE_KEY = 'wetter-ge-last';
+  var CACHE_MAX_AGE_MS = 6 * 60 * 60 * 1000; // 6 Stunden
+
+  function weatherIcon(code) {
+    if (code === 0) return '☀️';
+    if (code <= 2) return '🌤️';
+    if (code === 3) return '☁️';
+    if (code >= 45 && code <= 48) return '🌫️';
+    if (code >= 51 && code <= 57) return '🌦️';
+    if (code >= 61 && code <= 67) return '🌧️';
+    if (code >= 71 && code <= 77) return '❄️';
+    if (code >= 80 && code <= 82) return '🌧️';
+    if (code >= 85 && code <= 86) return '🌨️';
+    if (code >= 95) return '⛈️';
+    return '🌡️';
+  }
+
+  function isRainy(code) {
+    return (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+  }
+  function isSnowy(code) {
+    return (code >= 71 && code <= 77) || (code >= 85 && code <= 86);
+  }
+
+  function buildRecommendation(slots) {
+    var temps = slots.map(function(s) { return s.temp; });
+    var minT = Math.min.apply(null, temps);
+    var maxT = Math.max.apply(null, temps);
+    var spread = maxT - minT;
+
+    var anyRain = slots.some(function(s) { return isRainy(s.code); });
+    var anySnow = slots.some(function(s) { return isSnowy(s.code); });
+
+    var summary = '';
+    var items = [];
+
+    if (maxT >= 25) {
+      summary = 'Sehr warm. Leichte Sommerkleidung.';
+      items.push('T-Shirt oder Top');
+      items.push('Kurze Hose oder Rock');
+      items.push('Sonnenbrille, ggf. Sonnencreme und Kopfbedeckung');
+    } else if (maxT >= 20) {
+      summary = 'Warm. Sommerlich, aber für den Morgen/Abend etwas dabei haben.';
+      items.push('T-Shirt');
+      items.push('Kurze oder leichte lange Hose');
+      if (minT < 15) items.push('Leichte Jacke oder Cardigan für morgens/abends');
+    } else if (maxT >= 15) {
+      summary = 'Mild. Übergangskleidung.';
+      items.push('Langarmshirt oder dünner Pullover');
+      items.push('Lange Hose');
+      items.push('Leichte Jacke');
+    } else if (maxT >= 10) {
+      summary = 'Kühl. Übergangsjacke nötig.';
+      items.push('Pullover oder Sweatshirt');
+      items.push('Lange Hose');
+      items.push('Übergangsjacke');
+    } else if (maxT >= 5) {
+      summary = 'Kalt. Warm anziehen.';
+      items.push('Pullover');
+      items.push('Warme lange Hose');
+      items.push('Warme Jacke');
+      items.push('Ggf. Schal und dünne Mütze');
+    } else if (maxT >= 0) {
+      summary = 'Sehr kalt. Winterkleidung.';
+      items.push('Dicker Pullover');
+      items.push('Winterjacke');
+      items.push('Schal, Mütze, Handschuhe');
+    } else {
+      summary = 'Frost. Komplette Winterausrüstung.';
+      items.push('Thermo-Unterwäsche oder zweite Schicht');
+      items.push('Dicker Pullover');
+      items.push('Winterjacke');
+      items.push('Schal, Mütze, Handschuhe');
+      items.push('Festes, rutschfestes Schuhwerk');
+    }
+
+    if (spread >= 10 && maxT >= 15) {
+      items.push('Zwiebellook empfohlen (Tagesschwankung ' + Math.round(spread) + ' °C)');
+    }
+
+    if (anySnow) {
+      items.push('Wasserdichte Schuhe (Schneefall erwartet)');
+    } else if (anyRain) {
+      items.push('Regenjacke oder Regenschirm');
+    }
+
+    return { summary: summary, items: items };
+  }
+
+  function formatDate(d) {
+    return d.toLocaleDateString('de-DE', {
+      weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
+    });
+  }
+
+  function fetchWithTimeout(url, ms) {
+    var fetchPromise = fetch(url);
+    var timeoutPromise = new Promise(function(_, reject) {
+      setTimeout(function() { reject(new Error('Zeitüberschreitung')); }, ms);
+    });
+    return Promise.race([fetchPromise, timeoutPromise]);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function(c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  // --- Cache-Helper ---
+  function saveToCache(slots, unit) {
+    try {
+      var payload = { ts: Date.now(), slots: slots, unit: unit };
+      localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+    } catch (e) { /* localStorage evtl. blockiert */ }
+  }
+
+  function loadFromCache() {
+    try {
+      var raw = localStorage.getItem(CACHE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || !parsed.slots) return null;
+      return parsed;
+    } catch (e) { return null; }
+  }
+
+  function formatAge(ms) {
+    var min = Math.round(ms / 60000);
+    if (min < 60) return min + ' Min.';
+    var h = Math.round(min / 60);
+    if (h < 24) return h + ' Std.';
+    var d = Math.round(h / 24);
+    return d + ' Tag(en)';
+  }
+
+  // --- Rendering ---
+  function renderSlots(slots, unit, staleInfo) {
+    var content = document.getElementById('content');
+    var html = '';
+    if (staleInfo) {
+      html += '<div class="stale-notice">⚠ Offline-Modus – zuletzt aktualisiert vor ' + escapeHtml(staleInfo) + '</div>';
+    }
+    html += '<div class="forecast-grid">';
+    for (var j = 0; j < slots.length; j++) {
+      var s = slots[j];
+      html += '<div class="slot">'
+        + '<div class="slot-time">' + s.time + ' Uhr</div>'
+        + '<div class="slot-icon">' + weatherIcon(s.code) + '</div>'
+        + '<div class="slot-temp">' + Math.round(s.temp) + escapeHtml(unit) + '</div>'
+        + '</div>';
+    }
+    html += '</div>';
+
+    var rec = buildRecommendation(slots);
+    html += '<div class="recommendation">'
+      + '<h2>Kleidungsempfehlung</h2>'
+      + '<div class="summary">' + escapeHtml(rec.summary) + '</div>'
+      + '<ul>';
+    for (var k = 0; k < rec.items.length; k++) {
+      html += '<li>' + escapeHtml(rec.items[k]) + '</li>';
+    }
+    html += '</ul></div>';
+    content.innerHTML = html;
+  }
+
+  function showError(message) {
+    var content = document.getElementById('content');
+    content.innerHTML = '<div class="error">Fehler beim Laden: '
+      + escapeHtml(message)
+      + '<br><small>Details in der Browser-Konsole (F12)</small></div>';
+  }
+
+  function loadWeather() {
+    var dateEl = document.getElementById('date');
+    var btn = document.getElementById('refreshBtn');
+
+    btn.disabled = true;
+    document.getElementById('content').innerHTML = '<div class="status">Lade Wetterdaten…</div>';
+    dateEl.textContent = formatDate(new Date());
+
+    var url = 'https://api.open-meteo.com/v1/forecast'
+      + '?latitude=' + LAT + '&longitude=' + LON
+      + '&hourly=temperature_2m,weather_code'
+      + '&timezone=Europe%2FBerlin&forecast_days=1';
+
+    console.log('[Wetter] Fetch:', url);
+
+    fetchWithTimeout(url, TIMEOUT_MS)
+      .then(function(res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function(data) {
+        if (!data.hourly || !data.hourly.time) {
+          throw new Error('Antwort ohne hourly-Daten');
+        }
+        var times = data.hourly.time;
+        var temps = data.hourly.temperature_2m;
+        var codes = data.hourly.weather_code;
+        var unit = data.hourly_units.temperature_2m;
+
+        var slots = TIMES.map(function(hhmm) {
+          var idx = -1;
+          for (var i = 0; i < times.length; i++) {
+            if (times[i].indexOf('T' + hhmm) !== -1) { idx = i; break; }
+          }
+          if (idx === -1) return null;
+          return { time: hhmm, temp: temps[idx], code: codes[idx] };
+        });
+
+        if (slots.indexOf(null) !== -1) {
+          throw new Error('Nicht alle Zeitslots gefunden');
+        }
+
+        saveToCache(slots, unit);
+        renderSlots(slots, unit, null);
+        btn.disabled = false;
+      })
+      .catch(function(err) {
+        console.error('[Wetter] Fehler:', err);
+        // Fallback: Cache versuchen
+        var cached = loadFromCache();
+        if (cached) {
+          var ageMs = Date.now() - cached.ts;
+          if (ageMs <= CACHE_MAX_AGE_MS) {
+            renderSlots(cached.slots, cached.unit, formatAge(ageMs));
+            btn.disabled = false;
+            return;
+          }
+        }
+        showError(err && err.message ? err.message : String(err));
+        btn.disabled = false;
+      });
+  }
+
+  document.getElementById('refreshBtn').addEventListener('click', loadWeather);
+  loadWeather();
+
+  // --- Service Worker registrieren ---
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function() {
+      navigator.serviceWorker.register('service-worker.js')
+        .then(function(reg) { console.log('[SW] registriert, scope:', reg.scope); })
+        .catch(function(err) { console.warn('[SW] Registrierung fehlgeschlagen:', err); });
+    });
+  }
+</script>
+</body>
+</html>
